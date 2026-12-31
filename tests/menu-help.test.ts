@@ -189,4 +189,78 @@ describe('Menu & Help Redesign (!menu / !help)', () => {
     assert.match(textReplies[0] ?? '', /Dasar/);
     assert.match(textReplies[0] ?? '', /!ping/);
   });
+
+  it('sends interactive category list on !menu and quick-reply buttons on !menu <kategori> (fail-soft)', async () => {
+    const logger = createLogger('silent', false);
+    const registry = new CommandRegistry();
+    const manager = new PluginManager({ registry, logger });
+    registry.register(
+      { name: 'ping', description: 'Check bot', permission: 'public', execute: async () => {} },
+      'core',
+    );
+    registry.register(
+      { name: 'status', description: 'Owner status', permission: 'owner', execute: async () => {} },
+      'core',
+    );
+    manager.register(helpPlugin);
+    await manager.initializeAll();
+
+    const textReplies: string[] = [];
+    const listCalls: Array<{ rowIds: string[] }> = [];
+    const buttonCalls: Array<{ buttonIds: string[] }> = [];
+
+    const gateway: MessagingGateway = {
+      start: async () => {},
+      stop: async () => {},
+      sendText: async (_chatId, text) => {
+        textReplies.push(text);
+        return 't1';
+      },
+      sendListMessage: async (_chatId, input) => {
+        listCalls.push({
+          rowIds: input.sections.flatMap((s) => s.rows.map((r) => r.id)),
+        });
+        return 'l1';
+      },
+      sendQuickReplies: async (_chatId, input) => {
+        buttonCalls.push({
+          buttonIds: input.buttons.map((b) => b.id),
+        });
+        return 'b1';
+      },
+      getStatus: () => ({
+        connection: 'open',
+        connectedAt: new Date(),
+        reconnectAttempts: 0,
+        botJid: '628000000000@s.whatsapp.net',
+      }),
+    };
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      interactiveMessagesEnabled: true,
+      gateway,
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628999999999'], ownerLids: [] }),
+      registry,
+      pluginController: manager,
+      logger,
+    });
+
+    // Non-owner !menu -> sends interactive list with '!menu dasar'
+    await handler.handle(makeMsg('!menu'));
+    assert.equal(listCalls.length, 1);
+    assert.ok(listCalls[0]!.rowIds.includes('!menu dasar'));
+    assert.ok(!listCalls[0]!.rowIds.includes('!menu sistem'));
+
+    // Non-owner !menu dasar -> sends quick reply buttons without '!help status'
+    await handler.handle(makeMsg('!menu dasar'));
+    assert.equal(buttonCalls.length, 1);
+    assert.ok(buttonCalls[0]!.buttonIds.includes('!menu'));
+    assert.ok(buttonCalls[0]!.buttonIds.includes('!help ping'));
+    assert.ok(!buttonCalls[0]!.buttonIds.includes('!help status'));
+  });
 });

@@ -286,6 +286,25 @@ const helpCommand: CommandHandler = {
         const bucket = grouped.get(matchedCategory.key);
         if (bucket && bucket.entries.length > 0) {
           await ctx.reply(formatCategoryList(bucket.meta, bucket.entries, prefix));
+
+          if (ctx.interactiveMessagesEnabled !== false && ctx.gateway.sendQuickReplies) {
+            try {
+              const buttons = [
+                { id: `${prefix}menu`, title: 'Semua Kategori' },
+                ...bucket.entries.slice(0, 4).map((e) => ({
+                  id: `${prefix}help ${e.handler.name}`,
+                  title: `${prefix}${e.handler.name}`.slice(0, 20),
+                })),
+              ];
+              await ctx.gateway.sendQuickReplies(ctx.message.chatId, {
+                text: `Opsi cepat kategori *${bucket.meta.label}*:`,
+                footer: `Tap tombol buat lihat contoh`,
+                buttons,
+              });
+            } catch (err) {
+              ctx.logger.warn({ err }, 'Failed to send category quick-reply buttons (non-fatal)');
+            }
+          }
           return;
         }
       }
@@ -310,6 +329,7 @@ const helpCommand: CommandHandler = {
     const caption = buildMainMenuCaption(ctx.botName, prefix, grouped);
 
     // Send banner image + short category caption; fall back to plain text if image fails
+    let bannerSent = false;
     if (ctx.gateway.sendImage) {
       try {
         const bannerBuffer = await readFile(MENU_BANNER_PATH);
@@ -317,7 +337,7 @@ const helpCommand: CommandHandler = {
           caption,
           replyToMessageId: ctx.message.id,
         });
-        return;
+        bannerSent = true;
       } catch (error) {
         ctx.logger.warn(
           { err: error, bannerPath: MENU_BANNER_PATH },
@@ -326,7 +346,34 @@ const helpCommand: CommandHandler = {
       }
     }
 
-    await ctx.reply(caption);
+    if (!bannerSent) {
+      await ctx.reply(caption);
+    }
+
+    // Send clickable interactive category list when supported (fail-soft with existing gateway fallback)
+    if (ctx.interactiveMessagesEnabled !== false && ctx.gateway.sendListMessage && grouped.size > 0) {
+      try {
+        const rows = Array.from(grouped.values())
+          .slice(0, 10)
+          .map(({ meta, entries }) => ({
+            id: `${prefix}menu ${meta.key}`,
+            title: `${meta.emoji} ${meta.label}`.slice(0, 24),
+            description: `${meta.tagline} (${entries.length})`.slice(0, 72),
+          }));
+        await ctx.gateway.sendListMessage(ctx.message.chatId, {
+          title: `${ctx.botName} Menu`,
+          text: 'Atau pilih kategori langsung dari tombol di bawah:',
+          buttonText: 'Pilih Kategori',
+          footer: `${ctx.botName} • Interactive Menu`,
+          sections: [{ title: 'Kategori Aktif', rows }],
+        });
+      } catch (error) {
+        ctx.logger.warn(
+          { err: error },
+          'Failed to send interactive menu list; text/banner menu already delivered',
+        );
+      }
+    }
   },
 };
 
