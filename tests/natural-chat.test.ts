@@ -896,6 +896,35 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     assert.equal(getWibDateParts(nantiJam8.runAt).dateStr, '2026-05-10');
     assert.equal(getWibDateParts(nantiJam8.runAt).timeStr, '20:00');
     assert.equal(nantiJam8.message, 'ngopi');
+
+    // "jam 1/2/3 malam" = dini hari (01:00 / 02:00 / 03:00 WIB), bukan siang
+    const jam1Malam = parseSmartReminderInput('jam 1 malam sahur', noon);
+    assert.ok(jam1Malam);
+    assert.equal(getWibDateParts(jam1Malam.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(jam1Malam.runAt).timeStr, '01:00');
+    assert.equal(jam1Malam.message, 'sahur');
+
+    const jam2Malam = parseSmartReminderInput('jam 2 malam belajar', noon);
+    assert.ok(jam2Malam);
+    assert.equal(getWibDateParts(jam2Malam.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(jam2Malam.runAt).timeStr, '02:00');
+    assert.equal(jam2Malam.message, 'belajar');
+
+    const jam3Malam = parseSmartReminderInput('jam 3 malam tahajud', noon);
+    assert.ok(jam3Malam);
+    assert.equal(getWibDateParts(jam3Malam.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(jam3Malam.runAt).timeStr, '03:00');
+    assert.equal(jam3Malam.message, 'tahajud');
+
+    // Trailing day word after time: "jam 7 malam besok futsal" == "besok jam 7 malam futsal"
+    const timeThenDay = parseSmartReminderInput('jam 7 malam besok futsal', noon);
+    const dayThenTime = parseSmartReminderInput('besok jam 7 malam futsal', noon);
+    assert.ok(timeThenDay && dayThenTime);
+    assert.equal(timeThenDay.runAt.getTime(), dayThenTime.runAt.getTime());
+    assert.equal(getWibDateParts(timeThenDay.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(timeThenDay.runAt).timeStr, '19:00');
+    assert.equal(timeThenDay.message, 'futsal');
+    assert.equal(dayThenTime.message, 'futsal');
   });
 
   it('remembers pending ambiguous reminder per chat+sender and resolves on "malam" reply', async () => {

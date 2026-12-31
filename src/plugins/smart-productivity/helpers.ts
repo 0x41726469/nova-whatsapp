@@ -216,7 +216,8 @@ function applyDayPartToHour(rawHour: number, dayPartRaw: string | undefined): nu
   }
   if (part === 'malam') {
     if (rawHour === 12) return 0; // "jam 12 malam" = 00:00 WIB
-    return rawHour >= 1 && rawHour <= 11 ? rawHour + 12 : rawHour;
+    if (rawHour >= 1 && rawHour <= 3) return rawHour; // "jam 1/2/3 malam" = 01:00/02:00/03:00 WIB (dini hari)
+    return rawHour >= 4 && rawHour <= 11 ? rawHour + 12 : rawHour;
   }
   return rawHour;
 }
@@ -317,21 +318,42 @@ export function parseSmartReminderInput(
     return { runAt, message: msg, recurrenceRule: null };
   }
 
-  // 4. Time only today (rolls to tomorrow if already passed): "jam 7 malam <msg>", "jam 12 malam <msg>", "jam 19:30 <msg>"
+  // 4. Time first (with optional trailing day word): "jam 7 malam <msg>", "jam 7 malam besok futsal", "jam 12 malam tidur"
+  const trailingDayRegex =
+    '(hari ini|today|besok|tomorrow|lusa|minggu|senin|selasa|rabu|kamis|jumat|sabtu|sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:\\s+(?:depan|next))?';
   const timeOnlyMatch = new RegExp(
-    `^(?:jam|pukul)\\s+(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+${DAY_PART_REGEX})?\\s+(.+)$`,
+    `^(?:jam|pukul)\\s+(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+${DAY_PART_REGEX})?(?:\\s+${trailingDayRegex})?\\s+(.+)$`,
     'i',
   ).exec(input);
   if (timeOnlyMatch) {
     const rawHh = Number(timeOnlyMatch[1]);
     const mm = Number(timeOnlyMatch[2] ?? 0);
     const dayPart = timeOnlyMatch[3];
-    const msg = timeOnlyMatch[4]!.trim();
+    const trailingDayWord = timeOnlyMatch[4]?.toLowerCase();
+    const msg = timeOnlyMatch[5]!.trim();
     const hh = applyDayPartToHour(rawHh, dayPart);
     if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || !msg) return null;
 
     const nowWib = getWibDateParts(now);
     const baseAnchor = makeWibDate(nowWib.year, nowWib.month, nowWib.day, hh, mm, 0);
+
+    if (trailingDayWord) {
+      let offsetDays = 0;
+      if (trailingDayWord === 'besok' || trailingDayWord === 'tomorrow') {
+        offsetDays = 1;
+      } else if (trailingDayWord === 'lusa') {
+        offsetDays = 2;
+      } else if (trailingDayWord !== 'hari ini' && trailingDayWord !== 'today') {
+        const targetDow = WEEKDAY_NAMES[trailingDayWord];
+        if (targetDow === undefined) return null;
+        offsetDays = (targetDow - nowWib.weekdayIndex + 7) % 7;
+        if (offsetDays === 0) offsetDays = 7;
+      }
+      const runAt = new Date(baseAnchor.getTime() + offsetDays * 86_400_000);
+      if (runAt.getTime() <= now.getTime()) return null;
+      return { runAt, message: msg, recurrenceRule: null };
+    }
+
     const runAt =
       baseAnchor.getTime() > now.getTime()
         ? baseAnchor
