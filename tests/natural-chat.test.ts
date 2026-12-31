@@ -128,8 +128,24 @@ describe('Natural Chat Mode — Access Control & Targeting (PN + @lid)', () => {
     );
     assert.deepEqual(
       buildSafeCommandFromIntent({ intent: 'reminder', duration: '15m', text: 'minum air' }, '!', false),
-      { commandText: '!remind 15m minum air', featureLabel: 'pengingat' },
+      { commandText: '!sremind 15 menit lagi minum air', featureLabel: 'pengingat' },
     );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'reminder', when: 'besok jam 9 pagi', text: 'beli beras' }, '!', false),
+      { commandText: '!sremind besok jam 9 pagi beli beras', featureLabel: 'pengingat' },
+    );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'reminder', when: 'jam 7 malam', text: 'rapat' }, '!', false),
+      { commandText: '!sremind jam 7 malam rapat', featureLabel: 'pengingat' },
+    );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'reminder', when: 'jam 19:30', text: 'meeting' }, '!', false),
+      { commandText: '!sremind jam 19:30 meeting', featureLabel: 'pengingat' },
+    );
+    const ambig7 = buildSafeCommandFromIntent({ intent: 'reminder', when: 'jam 7', text: 'olahraga' }, '!', false);
+    assert.ok(ambig7 && 'clarifyText' in ambig7 && /pagi.*malam/i.test(ambig7.clarifyText));
+    const ambig9 = buildSafeCommandFromIntent({ intent: 'reminder', when: 'besok jam 9', text: 'cek email' }, '!', false);
+    assert.ok(ambig9 && 'clarifyText' in ambig9 && /pagi.*malam/i.test(ambig9.clarifyText));
     assert.deepEqual(
       buildSafeCommandFromIntent({ intent: 'game', game: 'trivia' }, '!', true),
       { commandText: '!trivia start', featureLabel: 'game' },
@@ -141,7 +157,7 @@ describe('Natural Chat Mode — Access Control & Targeting (PN + @lid)', () => {
     const groupNote = buildSafeCommandFromIntent({ intent: 'note', noteAction: 'list' }, '!', true);
     assert.ok(groupNote && 'clarifyText' in groupNote);
 
-    const badDuration = buildSafeCommandFromIntent({ intent: 'reminder', duration: 'nanti', text: 'tidur' }, '!', false);
+    const badDuration = buildSafeCommandFromIntent({ intent: 'reminder', when: '', text: 'tidur' }, '!', false);
     assert.ok(badDuration && 'clarifyText' in badDuration);
   });
 });
