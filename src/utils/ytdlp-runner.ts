@@ -260,7 +260,7 @@ const PORTRAIT_720_FORMAT =
   'bv*[width<=720][height<=1280][vcodec^=avc]+ba/bv*[width<=1280][height<=720][vcodec^=avc]+ba/bv*[width<=720][height<=1280]+ba/bv*[width<=1280][height<=720]+ba/b[width<=720][height<=1280]/b[width<=1280][height<=720]';
 
 const PORTRAIT_540_FORMAT =
-  'bv*[width<=540][height<=960]+ba/bv*[width<=960][height<=540]+ba/b[width<=540][height<=960]/b[width<=960][height<=540]';
+  'bv*[width<=540][height<=960][vcodec^=avc]+ba/bv*[width<=960][height<=540][vcodec^=avc]+ba/bv*[width<=540][height<=960]+ba/bv*[width<=960][height<=540]+ba/b[width<=540][height<=960]/b[width<=960][height<=540]';
 
 function buildFormatAttempts(options: {
   platform: Exclude<SupportedPlatform, 'spotify'>;
@@ -270,27 +270,30 @@ function buildFormatAttempts(options: {
     return [['-f', 'bestaudio', '-x', '--audio-format', 'm4a']];
   }
 
+  const mp4Flags = ['--merge-output-format', 'mp4', '--remux-video', 'mp4'];
+
   if (options.platform === 'facebook') {
     return [
-      ['-f', 'bv*[ext=mp4][vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/b', '--merge-output-format', 'mp4'],
-      ['-f', 'sd'],
-      ['-f', PORTRAIT_720_FORMAT, '--merge-output-format', 'mp4'],
-      ['-f', PORTRAIT_540_FORMAT, '--merge-output-format', 'mp4'],
+      ['-f', 'bv*[ext=mp4][vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/b', ...mp4Flags],
+      ['-f', 'sd', ...mp4Flags],
+      ['-f', PORTRAIT_720_FORMAT, ...mp4Flags],
+      ['-f', PORTRAIT_540_FORMAT, ...mp4Flags],
     ];
   }
 
   if (options.platform === 'youtube') {
     return [
-      ['-f', 'bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b', '--merge-output-format', 'mp4'],
-      ['-f', PORTRAIT_720_FORMAT, '--merge-output-format', 'mp4'],
-      ['-f', PORTRAIT_540_FORMAT, '--merge-output-format', 'mp4'],
+      ['-f', 'bv*[ext=mp4][vcodec^=avc1]+ba[ext=m4a]/b[ext=mp4]/b', ...mp4Flags],
+      ['-f', PORTRAIT_720_FORMAT, ...mp4Flags],
+      ['-f', PORTRAIT_540_FORMAT, ...mp4Flags],
     ];
   }
 
+  // TikTok, Instagram, Pinterest: always prefer MP4/H.264 and force MP4 container output
   return [
-    ['-f', 'b[ext=mp4]/bv*+ba/b', '--merge-output-format', 'mp4'],
-    ['-f', PORTRAIT_720_FORMAT, '--merge-output-format', 'mp4'],
-    ['-f', PORTRAIT_540_FORMAT, '--merge-output-format', 'mp4'],
+    ['-f', 'bv*[ext=mp4][vcodec^=avc]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b', ...mp4Flags],
+    ['-f', PORTRAIT_720_FORMAT, ...mp4Flags],
+    ['-f', PORTRAIT_540_FORMAT, ...mp4Flags],
   ];
 }
 

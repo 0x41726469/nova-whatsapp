@@ -261,4 +261,37 @@ describe('Phase 7B — !spotify oEmbed & !dl Auto-Router', () => {
       (err: unknown) => err instanceof YtDlpError && /Cannot parse webpage data/i.test(err.message),
     );
   });
+
+  it('forces MP4 merge and remux flags for instagram, facebook, and tiktok video downloads', async () => {
+    const cases: Array<{ url: string; platform: 'instagram' | 'facebook' | 'tiktok' }> = [
+      { url: 'https://www.instagram.com/reel/ABC123/', platform: 'instagram' },
+      { url: 'https://www.facebook.com/share/v/1KWtD9ANEm/', platform: 'facebook' },
+      { url: 'https://vt.tiktok.com/ZS12345/', platform: 'tiktok' },
+    ];
+
+    for (const c of cases) {
+      const seenArgs: string[][] = [];
+      await assert.rejects(
+        () =>
+          runYtDlpDownload(c.url, {
+            platform: c.platform,
+            binaryPath: 'yt-dlp',
+            execImpl: async (_file, args) => {
+              seenArgs.push([...args]);
+              return {
+                stdout: '[download] File is larger than max-filesize (27251034 bytes > 26214400 bytes). Aborting.',
+                stderr: '',
+              };
+            },
+          }),
+      );
+      assert.ok(seenArgs.length >= 3, `${c.platform} should have fallback attempts`);
+      for (const args of seenArgs) {
+        const mergeIdx = args.indexOf('--merge-output-format');
+        const remuxIdx = args.indexOf('--remux-video');
+        assert.ok(mergeIdx >= 0 && args[mergeIdx + 1] === 'mp4', `${c.platform} missing --merge-output-format mp4`);
+        assert.ok(remuxIdx >= 0 && args[remuxIdx + 1] === 'mp4', `${c.platform} missing --remux-video mp4`);
+      }
+    }
+  });
 });
