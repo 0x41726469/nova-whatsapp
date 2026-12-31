@@ -19,10 +19,32 @@ export type AllowedChatIntent = (typeof ALLOWED_CHAT_INTENTS)[number];
 const ALLOWED_GAMES = ['trivia', 'wordle', 'ttt', 'rps', 'tod'] as const;
 const ALLOWED_NOTE_ACTIONS = ['add', 'list'] as const;
 
+export const MAX_CHAT_REPLY_CHARS = 3500;
+const CLASSIFIER_MAX_TOKENS = 1200;
+
+export function truncateChatReply(text: string, maxChars = MAX_CHAT_REPLY_CHARS): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) {
+    return clean;
+  }
+  const sliced = clean.slice(0, maxChars - 3);
+  const lastBreak = Math.max(sliced.lastIndexOf('\n'), sliced.lastIndexOf(' '));
+  const cut = lastBreak > maxChars * 0.6 ? sliced.slice(0, lastBreak) : sliced;
+  return `${cut.trimEnd()}...`;
+}
+
 const intentPayloadSchema = z.object({
   intent: z.enum(ALLOWED_CHAT_INTENTS),
-  reply: z.string().trim().max(1000).optional(),
-  question: z.string().trim().max(400).optional(),
+  reply: z
+    .string()
+    .trim()
+    .transform((v) => truncateChatReply(v, MAX_CHAT_REPLY_CHARS))
+    .optional(),
+  question: z
+    .string()
+    .trim()
+    .transform((v) => truncateChatReply(v, 800))
+    .optional(),
   when: z.string().trim().max(60).optional(),
   duration: z.string().trim().max(32).optional(),
   text: z.string().trim().max(500).optional(),
@@ -393,7 +415,7 @@ export async function classifyChatIntent(params: {
     systemPrompt: INTENT_CLASSIFIER_SYSTEM_PROMPT,
     messages: [{ role: 'user', content: parts.join('\n\n') }],
     temperature: 0.4,
-    maxTokens: 500,
+    maxTokens: CLASSIFIER_MAX_TOKENS,
   });
 
   const parsedJson = extractJsonObject(response.text);
@@ -402,7 +424,7 @@ export async function classifyChatIntent(params: {
     // Fail-soft: treat non-JSON natural text as a plain chat reply if safe and non-empty
     const fallbackText = response.text.trim();
     if (fallbackText && !fallbackText.startsWith('{')) {
-      return { intent: 'chat', reply: fallbackText.slice(0, 1000) };
+      return { intent: 'chat', reply: truncateChatReply(fallbackText, MAX_CHAT_REPLY_CHARS) };
     }
     return {
       intent: 'clarify',

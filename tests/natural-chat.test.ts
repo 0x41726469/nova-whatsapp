@@ -10,7 +10,9 @@ import { MessageHandler } from '../src/core/message-handler.js';
 import {
   buildSafeCommandFromIntent,
   ChatAccessControl,
+  classifyChatIntent,
   isBotTargetedInGroup,
+  MAX_CHAT_REPLY_CHARS,
 } from '../src/core/natural-chat.js';
 import { OwnerAuthService } from '../src/core/owner-auth.js';
 import type { MessagingGateway, NormalizedMessage } from '../src/core/types.js';
@@ -159,6 +161,45 @@ describe('Natural Chat Mode — Access Control & Targeting (PN + @lid)', () => {
 
     const badDuration = buildSafeCommandFromIntent({ intent: 'reminder', when: '', text: 'tidur' }, '!', false);
     assert.ok(badDuration && 'clarifyText' in badDuration);
+  });
+
+  it('accepts chat replies over 1000 chars and truncates cleanly past MAX_CHAT_REPLY_CHARS', async () => {
+    let seenMaxTokens: number | undefined;
+    const reply1500 = 'halo '.repeat(300).trim(); // ~1499 chars
+    const router1500 = makeMockAiRouter(async (req) => {
+      seenMaxTokens = req.maxTokens;
+      return {
+        text: JSON.stringify({ intent: 'chat', reply: reply1500 }),
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 1,
+      };
+    });
+
+    const res1500 = await classifyChatIntent({
+      aiRouter: router1500,
+      userText: 'ceritain panjang',
+      isGroup: false,
+    });
+    assert.equal(res1500.intent, 'chat');
+    assert.equal(res1500.reply, reply1500);
+    assert.ok((seenMaxTokens ?? 0) >= 1000);
+
+    const reply5000 = 'kata '.repeat(1000).trim(); // ~4999 chars
+    const router5000 = makeMockAiRouter(async () => ({
+      text: JSON.stringify({ intent: 'chat', reply: reply5000 }),
+      provider: 'groq',
+      model: 'mock',
+      latencyMs: 1,
+    }));
+    const res5000 = await classifyChatIntent({
+      aiRouter: router5000,
+      userText: 'super panjang',
+      isGroup: false,
+    });
+    assert.equal(res5000.intent, 'chat');
+    assert.ok(res5000.reply && res5000.reply.length <= MAX_CHAT_REPLY_CHARS);
+    assert.ok(res5000.reply!.endsWith('...'));
   });
 });
 
