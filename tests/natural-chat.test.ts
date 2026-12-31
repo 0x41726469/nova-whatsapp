@@ -153,6 +153,16 @@ describe('Natural Chat Mode — Access Control & Targeting (PN + @lid)', () => {
       { commandText: '!trivia start', featureLabel: 'game' },
     );
     assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'game', game: 'rps', gameMove: 'gunting' }, '!', true),
+      { commandText: '!rps gunting', featureLabel: 'game' },
+    );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'game', game: 'rps', gameMove: 'kertas' }, '!', true),
+      { commandText: '!rps kertas', featureLabel: 'game' },
+    );
+    const missingRps = buildSafeCommandFromIntent({ intent: 'game', game: 'rps' }, '!', true);
+    assert.ok(missingRps && 'clarifyText' in missingRps && /batu.*gunting.*kertas/i.test(missingRps.clarifyText));
+    assert.deepEqual(
       buildSafeCommandFromIntent({ intent: 'sticker' }, '!', true),
       { commandText: '!sticker', featureLabel: 'stiker' },
     );
