@@ -336,6 +336,15 @@ export class MessageHandler {
     if (this.accessControl) {
       if (message.isGroup) {
         if (!this.accessControl.isGroupAllowed(message.chatId)) {
+          const isOwner = this.ownerAuth.isOwner(message);
+          const probe = parseCommand(message.text, this.prefix);
+          if (isOwner && probe && (probe.name === 'groupid' || probe.name === 'gid')) {
+            await this.safeReply(
+              message,
+              `ID grup ini: \`${message.chatId}\`\n\nTambahin ke \`ALLOWED_GROUP_IDS\` di \`.env\` kalau mau ngaktifin bot di sini.`,
+            );
+            return;
+          }
           this.logger.debug({ chatId: message.chatId }, 'Ignoring message from non-allowlisted group');
           return;
         }
@@ -349,6 +358,12 @@ export class MessageHandler {
     }
 
     const parsed = parseCommand(message.text, this.prefix);
+    if (parsed && (parsed.name === 'groupid' || parsed.name === 'gid')) {
+      if (this.ownerAuth.isOwner(message) && message.isGroup) {
+        await this.safeReply(message, `ID grup ini: \`${message.chatId}\``);
+      }
+      return;
+    }
     if (!parsed) {
       if (this.automationEngine && !message.isFromMe) {
         await this.automationEngine.processNonCommand(message, async (aliasText) => {

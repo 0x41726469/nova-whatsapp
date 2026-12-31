@@ -520,4 +520,86 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     );
     assert.equal(sent.length, 2);
   });
+
+  it('allows only owner to run !groupid/!gid in non-allowlisted groups without opening other access', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'ping',
+        description: 'ping',
+        permission: 'public',
+        execute: async (ctx) => {
+          await ctx.reply('pong');
+        },
+      },
+      'core',
+    );
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedGroupIds: [],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      logger: createLogger('silent', false),
+    });
+
+    const unlistedGroup = '120363888888888888@g.us';
+
+    // Non-owner !groupid -> ignored
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        isGroup: true,
+        text: '!groupid',
+      }),
+    );
+    assert.equal(sent.length, 0);
+
+    // Owner !ping -> still blocked in unlisted group
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628111111111@s.whatsapp.net',
+        senderPhoneNumber: '628111111111',
+        isGroup: true,
+        text: '!ping',
+      }),
+    );
+    assert.equal(sent.length, 0);
+
+    // Owner !groupid -> returns group ID + env hint
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628111111111@s.whatsapp.net',
+        senderPhoneNumber: '628111111111',
+        isGroup: true,
+        text: '!groupid',
+      }),
+    );
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!.text, /120363888888888888@g\.us/);
+    assert.match(sent[0]!.text, /ALLOWED_GROUP_IDS/);
+
+    // Owner !gid alias also works
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628111111111@s.whatsapp.net',
+        senderPhoneNumber: '628111111111',
+        isGroup: true,
+        text: '!gid',
+      }),
+    );
+    assert.equal(sent.length, 2);
+  });
 });
