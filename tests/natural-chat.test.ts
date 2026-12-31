@@ -464,4 +464,67 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     assert.match(replyB.text, /CityB/);
     assert.doesNotMatch(replyB.text, /CityA/);
   });
+
+  it('enforces DM allowlist on "!" commands while always allowing owner', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'ping',
+        description: 'ping',
+        permission: 'public',
+        execute: async (ctx) => {
+          await ctx.reply('pong');
+        },
+      },
+      'core',
+    );
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedDmNumbers: ['628222222222'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      logger: createLogger('silent', false),
+    });
+
+    // Stranger DM with "!" -> ignored
+    await handler.handle(
+      makeMsg({
+        chatId: '628999999999@s.whatsapp.net',
+        senderId: '628999999999@s.whatsapp.net',
+        senderPhoneNumber: '628999999999',
+        text: '!ping',
+      }),
+    );
+    assert.equal(sent.length, 0);
+
+    // Allowed DM with "!" -> allowed
+    await handler.handle(
+      makeMsg({
+        chatId: '628222222222@s.whatsapp.net',
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        text: '!ping',
+      }),
+    );
+    assert.equal(sent.length, 1);
+
+    // Owner DM with "!" -> always allowed (even when not in ALLOWED_DM_NUMBERS)
+    await handler.handle(
+      makeMsg({
+        chatId: '628111111111@s.whatsapp.net',
+        senderId: '628111111111@s.whatsapp.net',
+        senderPhoneNumber: '628111111111',
+        text: '!ping',
+      }),
+    );
+    assert.equal(sent.length, 2);
+  });
 });

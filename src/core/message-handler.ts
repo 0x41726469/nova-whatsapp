@@ -333,10 +333,20 @@ export class MessageHandler {
     }
     this.dedupCache.set(message.id, true);
 
-    // Group allowlist applies to BOTH "!" commands and non-"!" chat mode (fail-closed when configured).
-    if (this.accessControl && message.isGroup && !this.accessControl.isGroupAllowed(message.chatId)) {
-      this.logger.debug({ chatId: message.chatId }, 'Ignoring message from non-allowlisted group');
-      return;
+    // Access control allowlist applies to BOTH "!" commands and non-"!" chat mode.
+    if (this.accessControl) {
+      if (message.isGroup) {
+        if (!this.accessControl.isGroupAllowed(message.chatId)) {
+          this.logger.debug({ chatId: message.chatId }, 'Ignoring message from non-allowlisted group');
+          return;
+        }
+      } else {
+        const isOwner = this.ownerAuth.isOwner(message);
+        if (!this.accessControl.isDmChatAllowed(message, isOwner)) {
+          this.logger.debug({ senderId: message.senderId }, 'Ignoring DM from non-allowlisted sender');
+          return;
+        }
+      }
     }
 
     const parsed = parseCommand(message.text, this.prefix);
