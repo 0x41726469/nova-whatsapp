@@ -330,6 +330,7 @@ export class BaileysGateway implements MessagingGateway {
       connectedAt: this.connectedAt,
       reconnectAttempts: this.reconnectAttempts,
       botJid: this.sock?.user?.id ?? null,
+      botLid: this.sock?.user?.lid ?? null,
     };
   }
 
@@ -1151,7 +1152,13 @@ export class BaileysGateway implements MessagingGateway {
       );
 
       const unwrapped = unwrapMessageContent(rawMsg.message);
-      const contextInfo = unwrapped?.extendedTextMessage?.contextInfo;
+      const contextInfo =
+        unwrapped?.extendedTextMessage?.contextInfo ??
+        unwrapped?.imageMessage?.contextInfo ??
+        unwrapped?.videoMessage?.contextInfo ??
+        unwrapped?.audioMessage?.contextInfo ??
+        unwrapped?.documentMessage?.contextInfo ??
+        unwrapped?.stickerMessage?.contextInfo;
       const quotedRaw = contextInfo?.quotedMessage;
       const quotedUnwrapped = unwrapMessageContent(quotedRaw);
       const hasImage = Boolean(unwrapped?.imageMessage);
@@ -1172,6 +1179,13 @@ export class BaileysGateway implements MessagingGateway {
       const mentionedSenderIds = (contextInfo?.mentionedJid ?? []).filter(
         (jid): jid is string => typeof jid === 'string' && jid.length > 0,
       );
+      const isBotMentioned = mentionedSenderIds.some((jid) => {
+        const normalized = normalizeJidSafe(jid);
+        return (
+          normalized.length > 0 &&
+          (normalized === botPnNormalized || normalized === botLidNormalized)
+        );
+      });
 
       const MAX_IMAGE_OR_STICKER_BYTES = 10 * 1024 * 1024;
       const MAX_AV_BYTES = 25 * 1024 * 1024;
@@ -1350,6 +1364,7 @@ export class BaileysGateway implements MessagingGateway {
           ...(isGroup && senderId ? { participant: senderId } : {}),
         },
         mentionedSenderIds,
+        isBotMentioned,
         ...(downloadImage ? { downloadImage } : {}),
         ...(downloadMedia ? { downloadMedia } : {}),
       };

@@ -1,0 +1,360 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { AIRequest, AIResponse, AIRouter } from '../src/core/ai.js';
+import { AIQuotaTracker } from '../src/core/ai-session.js';
+import { CommandRegistry } from '../src/core/command-registry.js';
+import { MessageHandler } from '../src/core/message-handler.js';
+import {
+  buildSafeCommandFromIntent,
+  ChatAccessControl,
+  isBotTargetedInGroup,
+} from '../src/core/natural-chat.js';
+import { OwnerAuthService } from '../src/core/owner-auth.js';
+import type { MessagingGateway, NormalizedMessage } from '../src/core/types.js';
+import { createCooldownMiddleware, permissionMiddleware } from '../src/middleware/builtin.js';
+import { createLogger } from '../src/utils/logger.js';
+
+function makeMockGateway(sent: Array<{ chatId: string; text: string }>): MessagingGateway {
+  return {
+    start: async () => {},
+    stop: async () => {},
+    sendText: async (chatId, text) => {
+      sent.push({ chatId, text });
+      return `out-${sent.length}`;
+    },
+    getStatus: () => ({
+      connection: 'open',
+      connectedAt: new Date(),
+      reconnectAttempts: 0,
+      botJid: '628000000001:12@s.whatsapp.net',
+      botLid: '999888777666:4@lid',
+    }),
+  };
+}
+
+function makeMockAiRouter(
+  handler: (req: AIRequest) => Promise<AIResponse>,
+  enabled = true,
+): AIRouter {
+  return {
+    isEnabled: () => enabled,
+    listConfiguredProviders: () => (enabled ? ['groq'] : []),
+    getDefaultTarget: () => ({ provider: 'groq', model: 'mock-model' }),
+    resolveTarget: (spec?: string) => ({ provider: 'groq', model: spec || 'mock-model' }),
+    listModels: async () => [],
+    generate: handler,
+  };
+}
+
+function makeMsg(overrides: Partial<NormalizedMessage> = {}): NormalizedMessage {
+  return {
+    id: `m-${Math.random().toString(36).slice(2, 10)}`,
+    chatId: '628111111111@s.whatsapp.net',
+    senderId: '628111111111@s.whatsapp.net',
+    senderPhoneNumber: '628111111111',
+    senderLid: null,
+    senderName: 'User',
+    text: 'halo',
+    isGroup: false,
+    isFromMe: false,
+    timestamp: Date.now(),
+    ...overrides,
+  };
+}
+
+describe('Natural Chat Mode — Access Control & Targeting (PN + @lid)', () => {
+  it('enforces fail-closed group allowlist and DM allowlist', () => {
+    const empty = new ChatAccessControl({ allowedGroupIds: [], allowedDmNumbers: [] });
+    assert.equal(empty.isGroupAllowed('120363012345678901@g.us'), false);
+    assert.equal(empty.isDmChatAllowed(makeMsg(), false), false);
+    assert.equal(empty.isDmChatAllowed(makeMsg(), true), true);
+
+    const configured = new ChatAccessControl({
+      allowedGroupIds: ['120363012345678901@g.us'],
+      allowedDmNumbers: ['628222222222', '555444333222@lid'],
+    });
+    assert.equal(configured.isGroupAllowed('120363012345678901@g.us'), true);
+    assert.equal(configured.isGroupAllowed('120363999999999999@g.us'), false);
+
+    assert.equal(
+      configured.isDmChatAllowed(
+        makeMsg({ senderId: '628222222222@s.whatsapp.net', senderPhoneNumber: '628222222222' }),
+        false,
+      ),
+      true,
+    );
+    assert.equal(
+      configured.isDmChatAllowed(
+        makeMsg({ senderId: '555444333222@lid', senderPhoneNumber: null, senderLid: '555444333222@lid' }),
+        false,
+      ),
+      true,
+    );
+    assert.equal(
+      configured.isDmChatAllowed(
+        makeMsg({ senderId: '628333333333@s.whatsapp.net', senderPhoneNumber: '628333333333' }),
+        false,
+      ),
+      false,
+    );
+  });
+
+  it('detects group bot targeting via reply, isBotMentioned, PN mention, and @lid mention', () => {
+    const status = { botJid: '628000000001:5@s.whatsapp.net', botLid: '999888777666:1@lid' };
+
+    assert.equal(isBotTargetedInGroup({ quotedMessageFromMe: true }, status), true);
+    assert.equal(isBotTargetedInGroup({ isBotMentioned: true }, status), true);
+    assert.equal(
+      isBotTargetedInGroup({ mentionedSenderIds: ['628000000001@s.whatsapp.net'] }, status),
+      true,
+    );
+    assert.equal(
+      isBotTargetedInGroup({ mentionedSenderIds: ['999888777666@lid'] }, status),
+      true,
+    );
+    assert.equal(
+      isBotTargetedInGroup({ mentionedSenderIds: ['628999999999@s.whatsapp.net'] }, status),
+      false,
+    );
+  });
+
+  it('maps only allowed intents and rejects note in groups', () => {
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'weather', city: 'Bandung' }, '!', true),
+      { commandText: '!weather Bandung', featureLabel: 'cuaca' },
+    );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'reminder', duration: '15m', text: 'minum air' }, '!', false),
+      { commandText: '!remind 15m minum air', featureLabel: 'pengingat' },
+    );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'game', game: 'trivia' }, '!', true),
+      { commandText: '!trivia start', featureLabel: 'game' },
+    );
+    assert.deepEqual(
+      buildSafeCommandFromIntent({ intent: 'sticker' }, '!', true),
+      { commandText: '!sticker', featureLabel: 'stiker' },
+    );
+    const groupNote = buildSafeCommandFromIntent({ intent: 'note', noteAction: 'list' }, '!', true);
+    assert.ok(groupNote && 'clarifyText' in groupNote);
+
+    const badDuration = buildSafeCommandFromIntent({ intent: 'reminder', duration: 'nanti', text: 'tidur' }, '!', false);
+    assert.ok(badDuration && 'clarifyText' in badDuration);
+  });
+});
+
+describe('Natural Chat Mode — MessageHandler Integration', () => {
+  it('blocks disallowed groups for BOTH "!" commands and natural chat', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'ping',
+        description: 'ping',
+        permission: 'public',
+        execute: async (ctx) => {
+          await ctx.reply('pong');
+        },
+      },
+      'core',
+    );
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedGroupIds: ['120363012345678901@g.us'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      aiRouter: makeMockAiRouter(async () => ({
+        text: JSON.stringify({ intent: 'chat', reply: 'yo!' }),
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 5,
+      })),
+      logger: createLogger('silent', false),
+    });
+
+    // Disallowed group -> ignored for both !ping and @mention chat
+    await handler.handle(
+      makeMsg({ chatId: '120363999999999999@g.us', isGroup: true, text: '!ping' }),
+    );
+    await handler.handle(
+      makeMsg({
+        chatId: '120363999999999999@g.us',
+        isGroup: true,
+        isBotMentioned: true,
+        text: 'halo bot',
+      }),
+    );
+    assert.equal(sent.length, 0);
+
+    // Allowed group -> !ping works, unmentioned chat ignored, @lid mention works
+    await handler.handle(
+      makeMsg({ chatId: '120363012345678901@g.us', isGroup: true, text: '!ping' }),
+    );
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.text, 'pong');
+
+    await handler.handle(
+      makeMsg({
+        chatId: '120363012345678901@g.us',
+        isGroup: true,
+        text: 'ngobrol sama temen',
+      }),
+    );
+    assert.equal(sent.length, 1);
+
+    await handler.handle(
+      makeMsg({
+        chatId: '120363012345678901@g.us',
+        isGroup: true,
+        mentionedSenderIds: ['999888777666@lid'],
+        text: 'lagi apa nih',
+      }),
+    );
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1]!.text, 'yo!');
+  });
+
+  it('routes allowed feature through middleware, includes quotedText context, and rewrites reply in persona', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const capturedPrompts: string[] = [];
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'weather',
+        description: 'weather',
+        permission: 'public',
+        cooldownMs: 1000,
+        execute: async (ctx) => {
+          await ctx.reply(`Cuaca ${ctx.command.rawArgs}: 29C Cerah`);
+        },
+      },
+      'utility',
+    );
+
+    let callCount = 0;
+    const aiRouter = makeMockAiRouter(async (req) => {
+      callCount++;
+      capturedPrompts.push(req.messages.map((m) => m.content).join('\n'));
+      if (callCount === 1) {
+        return {
+          text: JSON.stringify({ intent: 'weather', city: 'Jakarta' }),
+          provider: 'groq',
+          model: 'mock',
+          latencyMs: 5,
+        };
+      }
+      return {
+        text: 'Jakarta lagi cerah nih, 29C. Aman buat nongkrong.',
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 5,
+      };
+    });
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedGroupIds: ['120363012345678901@g.us'],
+      allowedDmNumbers: ['628222222222'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      middlewares: [createCooldownMiddleware({ defaultCooldownMs: 1000 }), permissionMiddleware],
+      aiRouter,
+      aiQuotaTracker: new AIQuotaTracker(10),
+      logger: createLogger('silent', false),
+    });
+
+    // DM from non-allowed stranger -> ignored
+    await handler.handle(
+      makeMsg({
+        chatId: '628999999999@s.whatsapp.net',
+        senderId: '628999999999@s.whatsapp.net',
+        senderPhoneNumber: '628999999999',
+        text: 'halo',
+      }),
+    );
+    assert.equal(sent.length, 0);
+
+    // Reply in group with quoted context -> triggers weather + rewrite
+    await handler.handle(
+      makeMsg({
+        chatId: '120363012345678901@g.us',
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        isGroup: true,
+        quotedMessageFromMe: true,
+        quotedText: 'Mau jalan ke Jakarta sore ini',
+        text: 'cuacanya gimana di situ?',
+      }),
+    );
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!.text, /Jakarta/);
+    assert.match(capturedPrompts[0]!, /<untrusted_content>/);
+    assert.match(capturedPrompts[0]!, /Mau jalan ke Jakarta sore ini/);
+  });
+
+  it('notifies briefly when AI fails or quota runs out while keeping "!" working', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'ping',
+        description: 'ping',
+        permission: 'public',
+        execute: async (ctx) => {
+          await ctx.reply('pong');
+        },
+      },
+      'core',
+    );
+
+    const quota = new AIQuotaTracker(1);
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedDmNumbers: ['628222222222'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      aiRouter: makeMockAiRouter(async () => {
+        throw new Error('upstream 503');
+      }),
+      aiQuotaTracker: quota,
+      logger: createLogger('silent', false),
+    });
+
+    const dmUser = {
+      chatId: '628222222222@s.whatsapp.net',
+      senderId: '628222222222@s.whatsapp.net',
+      senderPhoneNumber: '628222222222',
+    };
+
+    // 1st call fails upstream -> friendly notice
+    await handler.handle(makeMsg({ ...dmUser, text: 'halo' }));
+    assert.match(sent[0]!.text, /Command `!` tetep jalan/);
+
+    // 2nd call hits quota -> quota notice
+    await handler.handle(makeMsg({ ...dmUser, text: 'halo lagi' }));
+    assert.match(sent[1]!.text, /Kuota AI/);
+
+    // "!" command still works
+    await handler.handle(makeMsg({ ...dmUser, text: '!ping' }));
+    assert.equal(sent[2]!.text, 'pong');
+  });
+});

@@ -178,6 +178,7 @@ export interface GatewayStatus {
   connectedAt: Date | null;
   reconnectAttempts: number;
   botJid: string | null;
+  botLid?: string | null;
 }
 
 export type MediaKind = 'image' | 'sticker' | 'video' | 'audio' | 'document';
@@ -215,6 +216,7 @@ export interface NormalizedMessage {
   quotedText?: string | null;
   messageKey?: MessageKeyRef;
   mentionedSenderIds?: string[];
+  isBotMentioned?: boolean;
 }
 
 export interface MessagingGateway {

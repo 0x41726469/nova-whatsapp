@@ -12,7 +12,16 @@ import { BoundedCache } from '../utils/bounded-cache.js';
 import { parseCommand } from './command-parser.js';
 import type { CommandRegistry } from './command-registry.js';
 import { runMiddlewarePipeline } from './middleware.js';
+import {
+  buildSafeCommandFromIntent,
+  ChatAccessControl,
+  classifyChatIntent,
+  formatChatModeErrorReply,
+  isBotTargetedInGroup,
+  rewriteReplyInPersona,
+} from './natural-chat.js';
 import type { OwnerAuthService } from './owner-auth.js';
+import { redactSecrets } from '../utils/log-buffer.js';
 import type {
   AchievementRepository,
   AgentRunRepository,
@@ -72,6 +81,9 @@ export interface MessageHandlerOptions {
   startedAt: Date;
   allowSelfMessages: boolean;
   dedupCacheSize: number;
+  allowedGroupIds?: readonly string[];
+  allowedDmNumbers?: readonly string[];
+  chatModeEnabled?: boolean;
   gateway: MessagingGateway;
   ownerAuth: OwnerAuthService;
   registry: CommandRegistry;
@@ -143,6 +155,9 @@ export class MessageHandler {
   private readonly startedAt: Date;
   private readonly allowSelfMessages: boolean;
   private readonly dedupCache: BoundedCache<string, true>;
+  private readonly accessControl: ChatAccessControl | undefined;
+  private readonly chatModeEnabled: boolean;
+  private readonly inFlightChatUsers = new Set<string>();
   private readonly gateway: MessagingGateway;
   private readonly ownerAuth: OwnerAuthService;
   private readonly registry: CommandRegistry;
@@ -213,6 +228,18 @@ export class MessageHandler {
     this.startedAt = options.startedAt;
     this.allowSelfMessages = options.allowSelfMessages;
     this.dedupCache = new BoundedCache<string, true>(options.dedupCacheSize);
+    this.accessControl =
+      options.allowedGroupIds !== undefined || options.allowedDmNumbers !== undefined
+        ? new ChatAccessControl({
+            ...(options.allowedGroupIds !== undefined
+              ? { allowedGroupIds: options.allowedGroupIds }
+              : {}),
+            ...(options.allowedDmNumbers !== undefined
+              ? { allowedDmNumbers: options.allowedDmNumbers }
+              : {}),
+          })
+        : undefined;
+    this.chatModeEnabled = options.chatModeEnabled ?? false;
     this.gateway = options.gateway;
     this.ownerAuth = options.ownerAuth;
     this.registry = options.registry;
@@ -306,6 +333,12 @@ export class MessageHandler {
     }
     this.dedupCache.set(message.id, true);
 
+    // Group allowlist applies to BOTH "!" commands and non-"!" chat mode (fail-closed when configured).
+    if (this.accessControl && message.isGroup && !this.accessControl.isGroupAllowed(message.chatId)) {
+      this.logger.debug({ chatId: message.chatId }, 'Ignoring message from non-allowlisted group');
+      return;
+    }
+
     const parsed = parseCommand(message.text, this.prefix);
     if (!parsed) {
       if (this.automationEngine && !message.isFromMe) {
@@ -316,16 +349,150 @@ export class MessageHandler {
           }
         });
       }
+      if (this.chatModeEnabled && !message.isFromMe) {
+        await this.handleNaturalChat(message);
+      }
       return;
     }
 
     await this.executeParsedCommand(message, parsed);
   }
 
+  private async handleNaturalChat(message: NormalizedMessage): Promise<void> {
+    const isOwner = this.ownerAuth.isOwner(message);
+
+    if (message.isGroup) {
+      const botStatus = this.gateway.getStatus?.() ?? null;
+      if (!isBotTargetedInGroup(message, botStatus)) {
+        return;
+      }
+    } else {
+      const allowedDm = this.accessControl
+        ? this.accessControl.isDmChatAllowed(message, isOwner)
+        : isOwner;
+      if (!allowedDm) {
+        return;
+      }
+    }
+
+    const userText = message.text.trim();
+    if (!userText && !message.hasImage && !message.hasQuotedImage) {
+      return;
+    }
+
+    const senderKey = message.senderId;
+    if (this.inFlightChatUsers.has(senderKey)) {
+      return;
+    }
+
+    if (!this.aiRouter || !this.aiRouter.isEnabled()) {
+      await this.safeReply(message, formatChatModeErrorReply(this.prefix, false));
+      return;
+    }
+
+    if (this.aiQuotaTracker) {
+      const quota = this.aiQuotaTracker.checkAndConsume(senderKey, isOwner);
+      if (!quota.allowed) {
+        await this.safeReply(message, formatChatModeErrorReply(this.prefix, true));
+        return;
+      }
+    }
+
+    this.inFlightChatUsers.add(senderKey);
+    try {
+      const intent = await classifyChatIntent({
+        aiRouter: this.aiRouter,
+        userText: userText || 'Buatin stiker dari gambar ini dong.',
+        quotedText: message.quotedText ?? null,
+        isGroup: message.isGroup,
+        ...(message.hasImage !== undefined ? { hasImage: message.hasImage } : {}),
+        ...(message.hasQuotedImage !== undefined ? { hasQuotedImage: message.hasQuotedImage } : {}),
+      });
+
+      if (intent.intent === 'chat') {
+        const replyText =
+          intent.reply?.trim() || 'Oke, terus lu mau gua bantu apa nih?';
+        await this.safeReply(message, replyText);
+        return;
+      }
+
+      const mapped = buildSafeCommandFromIntent(intent, this.prefix, message.isGroup);
+      if (!mapped) {
+        await this.safeReply(message, 'Gua masih agak bingung, lu mau ngapain nih?');
+        return;
+      }
+      if ('clarifyText' in mapped) {
+        await this.safeReply(message, mapped.clarifyText);
+        return;
+      }
+
+      const subParsed = parseCommand(mapped.commandText, this.prefix);
+      if (!subParsed) {
+        await this.safeReply(message, 'Waduh, maksud lu belum bisa gua proses nih.');
+        return;
+      }
+
+      // Double safety guard: NEVER allow AI chat mode to execute owner/admin commands.
+      const resolved = this.registry.resolve(subParsed.name);
+      if (
+        !resolved ||
+        resolved.handler.permission === 'owner' ||
+        resolved.handler.ownerOnly === true
+      ) {
+        await this.safeReply(
+          message,
+          `Fitur itu nggak bisa gua jalanin lewat chat biasa. Pakai command \`${this.prefix}\` langsung aja ya.`,
+        );
+        return;
+      }
+
+      const capturedTexts: string[] = [];
+      const capturingGateway = new Proxy(this.gateway, {
+        get(target, prop, receiver) {
+          if (prop === 'sendText') {
+            return async (_targetChatId: string, text: string): Promise<string | null> => {
+              capturedTexts.push(text);
+              return 'chat-mode-captured';
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+
+      await this.executeParsedCommand(
+        { ...message, text: mapped.commandText },
+        subParsed,
+        capturingGateway,
+      );
+
+      if (capturedTexts.length > 0) {
+        const combined = capturedTexts.join('\n\n').trim();
+        const styled = await rewriteReplyInPersona({
+          aiRouter: this.aiRouter,
+          featureLabel: mapped.featureLabel,
+          rawReply: combined,
+          userText,
+        });
+        await this.safeReply(message, styled);
+      }
+    } catch (error) {
+      this.logger.warn(
+        { err: redactSecrets(String(error)), chatId: message.chatId, senderId: message.senderId },
+        'Natural chat mode failed; "!" commands remain unaffected',
+      );
+      await this.safeReply(message, formatChatModeErrorReply(this.prefix, false));
+    } finally {
+      this.inFlightChatUsers.delete(senderKey);
+    }
+  }
+
   private async executeParsedCommand(
     message: NormalizedMessage,
     parsed: ParsedCommand,
+    gatewayOverride?: MessagingGateway,
   ): Promise<void> {
+    const activeGateway = gatewayOverride ?? this.gateway;
     const registered = this.registry.resolve(parsed.name);
     if (!registered) {
       return;
@@ -343,7 +510,7 @@ export class MessageHandler {
       userId,
       startedAt: this.startedAt,
       botName: this.botName,
-      gateway: this.gateway,
+      gateway: activeGateway,
       logger: this.logger,
       ...(this.pluginController ? { pluginController: this.pluginController } : {}),
       listCommands: () => this.registry.list(),
@@ -504,7 +671,7 @@ export class MessageHandler {
         }
       },
       reply: async (text: string) => {
-        await this.gateway.sendText(message.chatId, text, message.id);
+        await activeGateway.sendText(message.chatId, text, message.id);
       },
     };
 
