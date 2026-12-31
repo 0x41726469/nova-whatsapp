@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AIRequest, AIResponse, AIRouter } from '../src/core/ai.js';
-import { AIQuotaTracker } from '../src/core/ai-session.js';
+import { AIQuotaTracker, NOVA_BASE_PERSONA_PROMPT } from '../src/core/ai-session.js';
 import type { AutomationEngine } from '../src/core/automation-engine.js';
 import { CommandRegistry } from '../src/core/command-registry.js';
+import { buildFeatureCatalogPrompt } from '../src/core/feature-catalog.js';
 import { GroupEventHandler } from '../src/core/group-events.js';
 import { createInMemoryRepositories } from '../src/core/memory-repositories.js';
 import { MessageHandler } from '../src/core/message-handler.js';
@@ -1008,5 +1009,140 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     assert.equal(seenArgs.length, 1);
     assert.equal(seenArgs[0], 'jam 7 malam rapat');
     assert.equal(sent.at(-1)!.text, '2026-05-10 19:00 WIB | rapat');
+  });
+
+  it('builds dynamic feature catalog prompt excluding disabled plugins and owner commands for non-owners', () => {
+    const registry = new CommandRegistry();
+    registry.register(
+      { name: 'ig', aliases: ['instagram'], description: 'Download IG', permission: 'public', execute: async () => {} },
+      'downloader',
+    );
+    registry.register(
+      { name: 'restart', description: 'Restart bot', permission: 'owner', execute: async () => {} },
+      'system',
+    );
+    registry.register(
+      { name: 'secret', description: 'Disabled plugin cmd', permission: 'public', execute: async () => {} },
+      'disabled-plugin',
+    );
+
+    const enabled = new Set(['downloader', 'system']);
+    const userCatalog = buildFeatureCatalogPrompt({
+      allRegistered: registry.list(),
+      enabledPluginNames: enabled,
+      isOwner: false,
+      prefix: '!',
+    });
+    assert.match(userCatalog, /!ig/);
+    assert.doesNotMatch(userCatalog, /!restart/);
+    assert.doesNotMatch(userCatalog, /!secret/);
+
+    const ownerCatalog = buildFeatureCatalogPrompt({
+      allRegistered: registry.list(),
+      enabledPluginNames: enabled,
+      isOwner: true,
+      prefix: '!',
+    });
+    assert.match(ownerCatalog, /!ig/);
+    assert.match(ownerCatalog, /!restart/);
+    assert.doesNotMatch(ownerCatalog, /!secret/);
+  });
+
+  it('supports download intent (!dl <url>), clarifies missing link, and injects !ig catalog for "gimana download video ig"', async () => {
+    const missingLink = buildSafeCommandFromIntent({ intent: 'download' }, '!', false);
+    assert.ok(missingLink && 'clarifyText' in missingLink);
+
+    const validIg = buildSafeCommandFromIntent(
+      { intent: 'download', url: 'https://www.instagram.com/reel/ABC123/' },
+      '!',
+      true,
+    );
+    assert.deepEqual(validIg, {
+      commandText: '!dl https://www.instagram.com/reel/ABC123/',
+      featureLabel: 'download',
+    });
+
+    const validTt = buildSafeCommandFromIntent(
+      { intent: 'download', url: 'https://vt.tiktok.com/ZS123/' },
+      '!',
+      false,
+    );
+    assert.deepEqual(validTt, {
+      commandText: '!dl https://vt.tiktok.com/ZS123/',
+      featureLabel: 'download',
+    });
+
+    // Shared persona enforces gua/lu & forbids "Maaf, saya hanyalah AI"
+    assert.match(NOVA_BASE_PERSONA_PROMPT, /gua\/lu/i);
+    assert.match(NOVA_BASE_PERSONA_PROMPT, /Maaf, saya hanyalah AI/i);
+    assert.match(NOVA_BASE_PERSONA_PROMPT, /pihak ketiga/i);
+
+    const sent: Array<{ chatId: string; text: string }> = [];
+    let seenSystemPrompt = '';
+    const registry = new CommandRegistry();
+    registry.register(
+      { name: 'ig', aliases: ['instagram'], description: 'Download IG', permission: 'public', execute: async () => {} },
+      'downloader',
+    );
+    registry.register(
+      { name: 'dl', description: 'Auto download', permission: 'public', execute: async (ctx) => { await ctx.reply(`DL ${ctx.command.rawArgs}`); } },
+      'downloader',
+    );
+    registry.register(
+      { name: 'backup', description: 'Backup bot', permission: 'owner', execute: async () => {} },
+      'system',
+    );
+
+    const aiRouter = makeMockAiRouter(async (req) => {
+      seenSystemPrompt = req.systemPrompt ?? '';
+      return {
+        text: JSON.stringify({
+          intent: 'chat',
+          reply: 'Tinggal pakai `!ig <link>` atau `!dl <link>`, nggak perlu situs luar.',
+        }),
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 1,
+      };
+    });
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedDmNumbers: ['628222222222'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      pluginController: {
+        listPlugins: () => [
+          { name: 'downloader', version: '1.0.0', description: 'dl', state: 'enabled', protected: false, commands: ['ig', 'dl'] },
+          { name: 'system', version: '1.0.0', description: 'sys', state: 'enabled', protected: true, commands: ['backup'] },
+        ],
+        enablePlugin: async () => true,
+        disablePlugin: async () => true,
+        getPlugin: () => undefined,
+      },
+      aiRouter,
+      logger: createLogger('silent', false),
+    });
+
+    await handler.handle(
+      makeMsg({
+        chatId: '628222222222@s.whatsapp.net',
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        text: 'gimana download video ig',
+      }),
+    );
+
+    assert.match(seenSystemPrompt, /KATALOG FITUR AKTIF BOT/);
+    assert.match(seenSystemPrompt, /!ig/);
+    assert.doesNotMatch(seenSystemPrompt, /!backup/);
+    assert.match(sent[0]!.text, /!ig/);
+    assert.doesNotMatch(sent[0]!.text, /savefrom|snaptik|igram/i);
   });
 });

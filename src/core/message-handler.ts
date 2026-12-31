@@ -11,6 +11,7 @@ import type { WorkflowEngine } from './workflow-engine.js';
 import { BoundedCache } from '../utils/bounded-cache.js';
 import { parseCommand } from './command-parser.js';
 import type { CommandRegistry } from './command-registry.js';
+import { buildFeatureCatalogPrompt } from './feature-catalog.js';
 import { runMiddlewarePipeline } from './middleware.js';
 import {
   buildSafeCommandFromIntent,
@@ -453,6 +454,18 @@ export class MessageHandler {
 
     this.inFlightChatUsers.add(senderKey);
     try {
+      const enabledPluginNames = new Set(
+        (this.pluginController?.listPlugins() ?? [])
+          .filter((p) => p.state === 'enabled')
+          .map((p) => p.name),
+      );
+      const featureCatalogPrompt = buildFeatureCatalogPrompt({
+        allRegistered: this.registry.list(),
+        enabledPluginNames,
+        isOwner,
+        prefix: this.prefix,
+      });
+
       const intent = await classifyChatIntent({
         aiRouter: this.aiRouter,
         userText: userText || 'Buatin stiker dari gambar ini dong.',
@@ -460,6 +473,7 @@ export class MessageHandler {
         isGroup: message.isGroup,
         ...(message.hasImage !== undefined ? { hasImage: message.hasImage } : {}),
         ...(message.hasQuotedImage !== undefined ? { hasQuotedImage: message.hasQuotedImage } : {}),
+        featureCatalogPrompt,
       });
 
       if (intent.intent === 'chat') {
@@ -467,6 +481,12 @@ export class MessageHandler {
           intent.reply?.trim() || 'Oke, terus lu mau gua bantu apa nih?';
         await this.safeReply(message, replyText);
         return;
+      }
+
+      // For download intent, fall back to a supported link found in the user or replied message
+      if (intent.intent === 'download' && !intent.url) {
+        const combinedText = [userText, message.quotedText ?? ''].join(' ');
+        intent.text = intent.text ? `${intent.text} ${combinedText}` : combinedText;
       }
 
       const mapped = buildSafeCommandFromIntent(intent, this.prefix, message.isGroup);

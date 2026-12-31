@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { AIError, type AIMessage } from '../../core/ai.js';
 import {
+  buildFeatureCatalogPrompt,
+} from '../../core/feature-catalog.js';
+import {
   BUILTIN_PERSONAS,
   MAX_AI_INPUT_CHARS,
   MAX_AI_MEMORIES_PER_USER,
@@ -134,7 +137,26 @@ async function buildEffectiveSystemPrompt(ctx: CommandContext, userId: string | 
     }
   }
 
-  return `${basePrompt}\n\n${UNTRUSTED_CONTENT_POLICY}`;
+  const enabledPluginNames = new Set(
+    (ctx.pluginController?.listPlugins() ?? [])
+      .filter((p) => p.state === 'enabled')
+      .map((p) => p.name),
+  );
+  const catalogPrompt = ctx.listCommands
+    ? buildFeatureCatalogPrompt({
+        allRegistered: ctx.listCommands(),
+        enabledPluginNames,
+        isOwner: ctx.isOwner,
+        prefix: ctx.command.prefix,
+      })
+    : '';
+
+  const parts = [basePrompt];
+  if (catalogPrompt) {
+    parts.push(catalogPrompt);
+  }
+  parts.push(UNTRUSTED_CONTENT_POLICY);
+  return parts.join('\n\n');
 }
 
 const aiChatCommand: CommandHandler = {
