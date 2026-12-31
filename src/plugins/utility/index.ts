@@ -372,26 +372,26 @@ const weatherCommand: CommandHandler = {
   async execute(ctx) {
     const city = ctx.command.rawArgs.trim();
     if (!city) {
-      await ctx.reply(`Usage: ${ctx.command.prefix}weather <city>`);
+      await ctx.reply(`Kota mana nih? Contoh: ${ctx.command.prefix}weather Jakarta`);
       return;
     }
 
     try {
       const weather = await fetchWeather(city);
       const lines = [
-        `*Weather: ${weather.location}*`,
-        `- Condition: ${weather.condition}`,
-        `- Temperature: ${weather.temperatureC} °C`,
+        `*Cuaca ${weather.location}*`,
+        `- Kondisi: ${weather.condition}`,
+        `- Suhu: ${weather.temperatureC} °C`,
         ...(weather.apparentTemperatureC !== undefined
-          ? [`- Feels Like: ${weather.apparentTemperatureC} °C`]
+          ? [`- Berasa kayak: ${weather.apparentTemperatureC} °C`]
           : []),
-        ...(weather.humidityPct !== undefined ? [`- Humidity: ${weather.humidityPct}%`] : []),
-        ...(weather.windSpeedKmh !== undefined ? [`- Wind: ${weather.windSpeedKmh} km/h`] : []),
+        ...(weather.humidityPct !== undefined ? [`- Kelembapan: ${weather.humidityPct}%`] : []),
+        ...(weather.windSpeedKmh !== undefined ? [`- Angin: ${weather.windSpeedKmh} km/jam`] : []),
       ];
       await ctx.reply(lines.join('\n'));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await ctx.reply(`Weather lookup failed: ${message}`);
+      await ctx.reply(`Gagal cek cuaca nih: ${message}`);
     }
   },
 };

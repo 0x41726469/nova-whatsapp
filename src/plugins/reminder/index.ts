@@ -146,11 +146,11 @@ const remindCommand: CommandHandler = {
       });
 
       await ctx.reply(
-        `Reminder scheduled! (ID: \`${created.id.slice(0, 8)}\`)\n- In: ${formatRemainingTime(created.runAt)}\n- Message: ${messageText}`,
+        `Siap, udah gua catet pengingatnya! (ID: \`${created.id.slice(0, 8)}\`)\n- Kapan: ${formatRemainingTime(created.runAt)} lagi\n- Isi: ${messageText}`,
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      await ctx.reply(`Reminder error: ${msg}`);
+      await ctx.reply(`Gagal pasang pengingat: ${msg}`);
     }
   },
 };

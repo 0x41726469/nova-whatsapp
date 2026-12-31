@@ -221,7 +221,7 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     assert.equal(sent[1]!.text, 'yo!');
   });
 
-  it('routes allowed feature through middleware, includes quotedText context, and rewrites reply in persona', async () => {
+  it('routes allowed feature through middleware, includes quotedText context, without extra AI rewrite call', async () => {
     const sent: Array<{ chatId: string; text: string }> = [];
     const capturedPrompts: string[] = [];
     const registry = new CommandRegistry();
@@ -232,7 +232,7 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
         permission: 'public',
         cooldownMs: 1000,
         execute: async (ctx) => {
-          await ctx.reply(`Cuaca ${ctx.command.rawArgs}: 29C Cerah`);
+          await ctx.reply(`*Cuaca ${ctx.command.rawArgs}*\n- Suhu: 29 °C`);
         },
       },
       'utility',
@@ -242,16 +242,8 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     const aiRouter = makeMockAiRouter(async (req) => {
       callCount++;
       capturedPrompts.push(req.messages.map((m) => m.content).join('\n'));
-      if (callCount === 1) {
-        return {
-          text: JSON.stringify({ intent: 'weather', city: 'Jakarta' }),
-          provider: 'groq',
-          model: 'mock',
-          latencyMs: 5,
-        };
-      }
       return {
-        text: 'Jakarta lagi cerah nih, 29C. Aman buat nongkrong.',
+        text: JSON.stringify({ intent: 'weather', city: 'Jakarta' }),
         provider: 'groq',
         model: 'mock',
         latencyMs: 5,
@@ -287,7 +279,7 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     );
     assert.equal(sent.length, 0);
 
-    // Reply in group with quoted context -> triggers weather + rewrite
+    // Reply in group with quoted context -> triggers weather directly (1 AI call only)
     await handler.handle(
       makeMsg({
         chatId: '120363012345678901@g.us',
@@ -299,8 +291,9 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
         text: 'cuacanya gimana di situ?',
       }),
     );
+    assert.equal(callCount, 1);
     assert.equal(sent.length, 1);
-    assert.match(sent[0]!.text, /Jakarta/);
+    assert.match(sent[0]!.text, /Cuaca Jakarta/);
     assert.match(capturedPrompts[0]!, /<untrusted_content>/);
     assert.match(capturedPrompts[0]!, /Mau jalan ke Jakarta sore ini/);
   });

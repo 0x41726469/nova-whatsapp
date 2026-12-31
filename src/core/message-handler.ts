@@ -18,7 +18,6 @@ import {
   classifyChatIntent,
   formatChatModeErrorReply,
   isBotTargetedInGroup,
-  rewriteReplyInPersona,
 } from './natural-chat.js';
 import type { OwnerAuthService } from './owner-auth.js';
 import { redactSecrets } from '../utils/log-buffer.js';
@@ -477,14 +476,7 @@ export class MessageHandler {
       );
 
       if (capturedTexts.length > 0) {
-        const combined = capturedTexts.join('\n\n').trim();
-        const styled = await rewriteReplyInPersona({
-          aiRouter: this.aiRouter,
-          featureLabel: mapped.featureLabel,
-          rawReply: combined,
-          userText,
-        });
-        await this.safeReply(message, styled);
+        await this.safeReply(message, capturedTexts.join('\n\n').trim());
       }
     } catch (error) {
       this.logger.warn(

@@ -61,16 +61,6 @@ const INTENT_CLASSIFIER_SYSTEM_PROMPT = [
   '{"intent":"chat|sticker|reminder|weather|game|note|clarify","reply":"(wajib jika intent=chat)","question":"(wajib jika intent=clarify)","duration":"10m","text":"...","city":"Jakarta","game":"trivia","noteAction":"add|list"}',
 ].join('\n');
 
-const REWRITE_SYSTEM_PROMPT = [
-  CHAT_PERSONA_SYSTEM_PROMPT,
-  '',
-  'Tugasmu: ubah/terjemahkan teks hasil fitur bot di dalam <untrusted_content> ke gaya bicara gua/lu yang pendek dan natural.',
-  'ATURAN PENTING:',
-  '- Pertahankan SEMUA fakta penting secara akurat (angka, suhu, jam, tanggal, ID pengingat/catatan, pilihan A/B/C/D, papan game emoji, kode perintah).',
-  '- Jangan menambah fakta baru atau menghilangkan info penting.',
-  '- Kalau isinya sudah berupa papan game/emoji/format kuis yang rapi, cukup tambah komentar singkat gua/lu di awal atau akhir tanpa merusak susunan papan.',
-].join('\n');
-
 /**
  * Normalizes a WhatsApp group JID (e.g. `120363012345678901@g.us`).
  */
@@ -367,42 +357,6 @@ export async function classifyChatIntent(params: {
   }
 
   return validated.data;
-}
-
-export async function rewriteReplyInPersona(params: {
-  aiRouter: AIRouter;
-  featureLabel: string;
-  rawReply: string;
-  userText: string;
-}): Promise<string> {
-  const trimmed = params.rawReply.trim();
-  if (!trimmed) {
-    return trimmed;
-  }
-
-  try {
-    const response = await params.aiRouter.generate({
-      systemPrompt: REWRITE_SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            `Fitur: ${params.featureLabel}`,
-            `Pesan user:\n${wrapUntrustedContent(params.userText, 800)}`,
-            `Balasan asli fitur:\n${wrapUntrustedContent(trimmed, 2500)}`,
-            'Tulis ulang balasan asli fitur ke gaya gua/lu yang pendek, tetap akurat:',
-          ].join('\n\n'),
-        },
-      ],
-      temperature: 0.5,
-      maxTokens: 600,
-    });
-    const out = response.text.trim();
-    return out.length > 0 ? out : trimmed;
-  } catch {
-    // Fail-soft: return original feature reply if style rewrite fails
-    return trimmed;
-  }
 }
 
 export function formatChatModeErrorReply(prefix: string, isQuota = false): string {

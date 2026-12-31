@@ -252,12 +252,12 @@ const stickerCommand: CommandHandler = {
   cooldownMs: 5000,
   async execute(ctx) {
     if (!ctx.gateway.sendSticker) {
-      await ctx.reply('Sticker sending is not supported by this gateway.');
+      await ctx.reply('Gateway belum dukung kirim stiker nih.');
       return;
     }
 
     if (inFlightStickerUsers.has(ctx.message.senderId)) {
-      await ctx.reply('Please wait for your previous sticker conversion to finish.');
+      await ctx.reply('Sabar dulu ya, stiker lu yang sebelumnya lagi diproses.');
       return;
     }
 
@@ -285,11 +285,11 @@ const stickerCommand: CommandHandler = {
       }
 
       await ctx.reply(
-        `Send an image/GIF/short video with caption ${ctx.command.prefix}sticker, or reply to one with ${ctx.command.prefix}sticker.`,
+        `Kirim gambar/GIF/video pendek pakai caption ${ctx.command.prefix}sticker, atau reply medianya pakai ${ctx.command.prefix}sticker.`,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await ctx.reply(`Failed to create sticker: ${message}`);
+      await ctx.reply(`Gagal bikin stiker nih: ${message}`);
     } finally {
       inFlightStickerUsers.delete(ctx.message.senderId);
     }

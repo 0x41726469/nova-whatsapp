@@ -418,6 +418,6 @@ describe('Phase 5 — !help dynamic menu & !sticker', () => {
     assert.equal(stickersSent.length, 1);
 
     await handler.handle(makeMessage('!s'));
-    assert.match(textReplies[0] ?? '', /Send an image\/GIF\/short video/i);
+    assert.match(textReplies[0] ?? '', /Kirim gambar\/GIF\/video pendek/i);
   });
 });
