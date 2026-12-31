@@ -196,6 +196,31 @@ const WEEKDAY_NAMES: Record<string, number> = {
   saturday: 6,
 };
 
+const DAY_PART_REGEX = '(pagi|siang|sore|malam|subuh)';
+
+function applyDayPartToHour(rawHour: number, dayPartRaw: string | undefined): number {
+  if (!dayPartRaw) return rawHour;
+  const part = dayPartRaw.toLowerCase();
+  if (rawHour > 12) return rawHour; // Already 24-hour format (13..23)
+
+  if (part === 'subuh' || part === 'pagi') {
+    return rawHour === 12 ? 0 : rawHour;
+  }
+  if (part === 'siang') {
+    if (rawHour === 12) return 12;
+    return rawHour >= 1 && rawHour <= 5 ? rawHour + 12 : rawHour;
+  }
+  if (part === 'sore') {
+    if (rawHour === 12) return 12;
+    return rawHour >= 1 && rawHour <= 11 ? rawHour + 12 : rawHour;
+  }
+  if (part === 'malam') {
+    if (rawHour === 12) return 0; // "jam 12 malam" = 00:00 WIB
+    return rawHour >= 1 && rawHour <= 11 ? rawHour + 12 : rawHour;
+  }
+  return rawHour;
+}
+
 export function parseSmartReminderInput(
   rawInput: string,
   now: Date = new Date(),
@@ -203,16 +228,18 @@ export function parseSmartReminderInput(
   const input = rawInput.trim();
   if (!input) return null;
 
-  // 1. Recurring: "tiap hari jam 07:00 <msg>" / "tiap weekday jam 09:00 <msg>"
-  const recMatch =
-    /^(?:tiap|setiap|every)\s+(hari|day|weekday|weekdays|senin|selasa|rabu|kamis|jumat|sabtu|minggu)\s+(?:jam|pukul|at)?\s*(\d{1,2})(?::(\d{2}))?\s+(.+)$/i.exec(
-      input,
-    );
+  // 1. Recurring: "tiap hari jam 07:00 <msg>" / "tiap hari jam 7 malam <msg>"
+  const recMatch = new RegExp(
+    `^(?:tiap|setiap|every)\\s+(hari|day|weekday|weekdays|senin|selasa|rabu|kamis|jumat|sabtu|minggu)\\s+(?:jam|pukul|at)?\\s*(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+${DAY_PART_REGEX})?\\s+(.+)$`,
+    'i',
+  ).exec(input);
   if (recMatch) {
     const freq = recMatch[1]!.toLowerCase();
-    const hh = Number(recMatch[2]);
+    const rawHh = Number(recMatch[2]);
     const mm = Number(recMatch[3] ?? 0);
-    const msg = recMatch[4]!.trim();
+    const dayPart = recMatch[4];
+    const msg = recMatch[5]!.trim();
+    const hh = applyDayPartToHour(rawHh, dayPart);
     if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || !msg) return null;
 
     let rule = 'daily';
@@ -254,16 +281,18 @@ export function parseSmartReminderInput(
     return { runAt: new Date(now.getTime() + totalMs), message: msg, recurrenceRule: null };
   }
 
-  // 3. Day + time: "besok jam 9 <msg>", "lusa 14:30 <msg>", "senin depan jam 08:00 <msg>"
-  const dayMatch =
-    /^(hari ini|today|besok|tomorrow|lusa|minggu|senin|selasa|rabu|kamis|jumat|sabtu|sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:\s+(?:depan|next))?\s+(?:jam|pukul|at)?\s*(\d{1,2})(?:[:.](\d{2}))?\s+(.+)$/i.exec(
-      input,
-    );
+  // 3. Day + time: "besok jam 9 malam <msg>", "nanti jam 8 malam <msg>", "lusa 14:30 <msg>"
+  const dayMatch = new RegExp(
+    `^(hari ini|today|nanti|besok|tomorrow|lusa|minggu|senin|selasa|rabu|kamis|jumat|sabtu|sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:\\s+(?:depan|next))?\\s+(?:jam|pukul|at)?\\s*(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+${DAY_PART_REGEX})?\\s+(.+)$`,
+    'i',
+  ).exec(input);
   if (dayMatch) {
     const dayWord = dayMatch[1]!.toLowerCase();
-    const hh = Number(dayMatch[2]);
+    const rawHh = Number(dayMatch[2]);
     const mm = Number(dayMatch[3] ?? 0);
-    const msg = dayMatch[4]!.trim();
+    const dayPart = dayMatch[4];
+    const msg = dayMatch[5]!.trim();
+    const hh = applyDayPartToHour(rawHh, dayPart);
     if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || !msg) return null;
 
     const nowWib = getWibDateParts(now);
@@ -272,7 +301,7 @@ export function parseSmartReminderInput(
       offsetDays = 1;
     } else if (dayWord === 'lusa') {
       offsetDays = 2;
-    } else if (dayWord !== 'hari ini' && dayWord !== 'today') {
+    } else if (dayWord !== 'hari ini' && dayWord !== 'today' && dayWord !== 'nanti') {
       const targetDow = WEEKDAY_NAMES[dayWord];
       if (targetDow === undefined) return null;
       offsetDays = (targetDow - nowWib.weekdayIndex + 7) % 7;
@@ -280,8 +309,33 @@ export function parseSmartReminderInput(
     }
 
     const baseAnchor = makeWibDate(nowWib.year, nowWib.month, nowWib.day, hh, mm, 0);
-    const runAt = new Date(baseAnchor.getTime() + offsetDays * 86_400_000);
+    let runAt = new Date(baseAnchor.getTime() + offsetDays * 86_400_000);
+    if (dayWord === 'nanti' && runAt.getTime() <= now.getTime()) {
+      runAt = new Date(runAt.getTime() + 86_400_000);
+    }
     if (runAt.getTime() <= now.getTime()) return null;
+    return { runAt, message: msg, recurrenceRule: null };
+  }
+
+  // 4. Time only today (rolls to tomorrow if already passed): "jam 7 malam <msg>", "jam 12 malam <msg>", "jam 19:30 <msg>"
+  const timeOnlyMatch = new RegExp(
+    `^(?:jam|pukul)\\s+(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s+${DAY_PART_REGEX})?\\s+(.+)$`,
+    'i',
+  ).exec(input);
+  if (timeOnlyMatch) {
+    const rawHh = Number(timeOnlyMatch[1]);
+    const mm = Number(timeOnlyMatch[2] ?? 0);
+    const dayPart = timeOnlyMatch[3];
+    const msg = timeOnlyMatch[4]!.trim();
+    const hh = applyDayPartToHour(rawHh, dayPart);
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || !msg) return null;
+
+    const nowWib = getWibDateParts(now);
+    const baseAnchor = makeWibDate(nowWib.year, nowWib.month, nowWib.day, hh, mm, 0);
+    const runAt =
+      baseAnchor.getTime() > now.getTime()
+        ? baseAnchor
+        : new Date(baseAnchor.getTime() + 86_400_000);
     return { runAt, message: msg, recurrenceRule: null };
   }
 

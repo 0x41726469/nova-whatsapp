@@ -17,6 +17,8 @@ import {
 import { OwnerAuthService } from '../src/core/owner-auth.js';
 import type { MessagingGateway, NormalizedMessage } from '../src/core/types.js';
 import { createCooldownMiddleware, permissionMiddleware } from '../src/middleware/builtin.js';
+import { getWibDateParts, makeWibDate } from '../src/core/wib-time.js';
+import { parseSmartReminderInput } from '../src/plugins/smart-productivity/helpers.js';
 import { createLogger } from '../src/utils/logger.js';
 
 function makeMockGateway(sent: Array<{ chatId: string; text: string }>): MessagingGateway {
@@ -852,5 +854,130 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     assert.equal(sent.length, 2);
     assert.ok(sent.some((m) => /masih gua proses/i.test(m.text)));
     assert.ok(sent.some((m) => /Selesai nih!/i.test(m.text)));
+  });
+
+  it('parses pagi/siang/sore/malam/subuh, edge 12 hours, and rolls past times to tomorrow in WIB', () => {
+    const noon = makeWibDate(2026, 5, 10, 12, 0, 0);
+    const late = makeWibDate(2026, 5, 10, 20, 30, 0);
+
+    const besokMalam = parseSmartReminderInput('besok jam 9 malam beli beras', noon);
+    assert.ok(besokMalam);
+    assert.equal(getWibDateParts(besokMalam.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(besokMalam.runAt).timeStr, '21:00');
+    assert.equal(besokMalam.message, 'beli beras');
+
+    const jam7MalamToday = parseSmartReminderInput('jam 7 malam rapat', noon);
+    assert.ok(jam7MalamToday);
+    assert.equal(getWibDateParts(jam7MalamToday.runAt).dateStr, '2026-05-10');
+    assert.equal(getWibDateParts(jam7MalamToday.runAt).timeStr, '19:00');
+    assert.equal(jam7MalamToday.message, 'rapat');
+
+    const jam7MalamPassed = parseSmartReminderInput('jam 7 malam rapat', late);
+    assert.ok(jam7MalamPassed);
+    assert.equal(getWibDateParts(jam7MalamPassed.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(jam7MalamPassed.runAt).timeStr, '19:00');
+    assert.equal(jam7MalamPassed.message, 'rapat');
+
+    const midnight = parseSmartReminderInput('jam 12 malam tidur', noon);
+    assert.ok(midnight);
+    assert.equal(getWibDateParts(midnight.runAt).dateStr, '2026-05-11');
+    assert.equal(getWibDateParts(midnight.runAt).timeStr, '00:00');
+    assert.equal(midnight.message, 'tidur');
+
+    const morning = makeWibDate(2026, 5, 10, 9, 0, 0);
+    const jam12Siang = parseSmartReminderInput('jam 12 siang makan', morning);
+    assert.ok(jam12Siang);
+    assert.equal(getWibDateParts(jam12Siang.runAt).dateStr, '2026-05-10');
+    assert.equal(getWibDateParts(jam12Siang.runAt).timeStr, '12:00');
+    assert.equal(jam12Siang.message, 'makan');
+
+    const nantiJam8 = parseSmartReminderInput('nanti jam 8 malam ngopi', noon);
+    assert.ok(nantiJam8);
+    assert.equal(getWibDateParts(nantiJam8.runAt).dateStr, '2026-05-10');
+    assert.equal(getWibDateParts(nantiJam8.runAt).timeStr, '20:00');
+    assert.equal(nantiJam8.message, 'ngopi');
+  });
+
+  it('remembers pending ambiguous reminder per chat+sender and resolves on "malam" reply', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const seenArgs: string[] = [];
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'sremind',
+        description: 'sremind',
+        permission: 'public',
+        execute: async (ctx) => {
+          seenArgs.push(ctx.command.rawArgs);
+          const parsed = parseSmartReminderInput(ctx.command.rawArgs, makeWibDate(2026, 5, 10, 12, 0, 0));
+          assert.ok(parsed);
+          const wib = getWibDateParts(parsed.runAt);
+          await ctx.reply(`${wib.dateStr} ${wib.timeStr} WIB | ${parsed.message}`);
+        },
+      },
+      'smart-productivity',
+    );
+
+    let aiCalls = 0;
+    const aiRouter = makeMockAiRouter(async () => {
+      aiCalls++;
+      return {
+        text: JSON.stringify({ intent: 'reminder', when: 'jam 7', text: 'rapat' }),
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 1,
+      };
+    });
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedGroupIds: ['120363012345678901@g.us'],
+      allowedDmNumbers: ['628222222222', '628333333333'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      aiRouter,
+      logger: createLogger('silent', false),
+    });
+
+    const userA = {
+      chatId: '120363012345678901@g.us',
+      senderId: '628222222222@s.whatsapp.net',
+      senderPhoneNumber: '628222222222',
+      isGroup: true,
+      isBotMentioned: true,
+    };
+
+    // 1. User A asks ambiguous "jam 7 rapat" -> bot asks pagi/malam
+    await handler.handle(makeMsg({ ...userA, id: 'r1', text: 'ingetin jam 7 rapat' }));
+    assert.equal(aiCalls, 1);
+    assert.match(sent[0]!.text, /Jam 7 pagi atau jam 7 malam/i);
+
+    // 2. User B replies "pagi" -> does NOT steal User A's pending reminder
+    await handler.handle(
+      makeMsg({
+        chatId: '120363012345678901@g.us',
+        senderId: '628333333333@s.whatsapp.net',
+        senderPhoneNumber: '628333333333',
+        isGroup: true,
+        isBotMentioned: true,
+        id: 'r2',
+        text: 'pagi',
+      }),
+    );
+    assert.equal(seenArgs.length, 0);
+
+    // 3. User A replies "malam" -> resolves directly without extra AI call & creates 19:00 WIB "rapat"
+    const callsBefore = aiCalls;
+    await handler.handle(makeMsg({ ...userA, id: 'r3', text: 'malam' }));
+    assert.equal(aiCalls, callsBefore);
+    assert.equal(seenArgs.length, 1);
+    assert.equal(seenArgs[0], 'jam 7 malam rapat');
+    assert.equal(sent.at(-1)!.text, '2026-05-10 19:00 WIB | rapat');
   });
 });

@@ -16,6 +16,7 @@ import {
   buildSafeCommandFromIntent,
   ChatAccessControl,
   classifyChatIntent,
+  extractDayPartReply,
   formatChatModeErrorReply,
   isBotTargetedInGroup,
 } from './natural-chat.js';
@@ -157,6 +158,10 @@ export class MessageHandler {
   private readonly accessControl: ChatAccessControl | undefined;
   private readonly chatModeEnabled: boolean;
   private readonly inFlightChatUsers = new Set<string>();
+  private readonly pendingReminders = new BoundedCache<
+    string,
+    { whenExpr: string; text: string; expiresAt: number }
+  >(200);
   private readonly gateway: MessagingGateway;
   private readonly ownerAuth: OwnerAuthService;
   private readonly registry: CommandRegistry;
@@ -413,6 +418,26 @@ export class MessageHandler {
       return;
     }
 
+    // Check if this sender has a pending ambiguous-hour reminder clarification in this chat
+    const pendingKey = `${message.chatId}::${message.senderId}`;
+    const pending = this.pendingReminders.get(pendingKey);
+    if (pending) {
+      if (Date.now() > pending.expiresAt) {
+        this.pendingReminders.delete(pendingKey);
+      } else {
+        const dayPart = extractDayPartReply(userText);
+        if (dayPart) {
+          this.pendingReminders.delete(pendingKey);
+          const resolvedCmdText = `${this.prefix}sremind ${pending.whenExpr} ${dayPart} ${pending.text}`;
+          const resolvedParsed = parseCommand(resolvedCmdText, this.prefix);
+          if (resolvedParsed) {
+            await this.executeParsedCommand({ ...message, text: resolvedCmdText }, resolvedParsed);
+            return;
+          }
+        }
+      }
+    }
+
     if (!this.aiRouter || !this.aiRouter.isEnabled()) {
       await this.safeReply(message, formatChatModeErrorReply(this.prefix, false));
       return;
@@ -450,6 +475,13 @@ export class MessageHandler {
         return;
       }
       if ('clarifyText' in mapped) {
+        if (mapped.pendingReminder) {
+          this.pendingReminders.set(pendingKey, {
+            whenExpr: mapped.pendingReminder.whenExpr,
+            text: mapped.pendingReminder.text,
+            expiresAt: Date.now() + 5 * 60_000,
+          });
+        }
         await this.safeReply(message, mapped.clarifyText);
         return;
       }

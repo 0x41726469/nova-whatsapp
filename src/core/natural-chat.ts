@@ -307,6 +307,16 @@ function normalizeDurationToIndonesian(raw: string): string | null {
   return null;
 }
 
+export function extractDayPartReply(text: string): 'pagi' | 'siang' | 'sore' | 'malam' | 'subuh' | null {
+  const clean = text.trim().toLowerCase();
+  if (clean.split(/\s+/).length > 4) {
+    return null;
+  }
+  const match = /\b(pagi|siang|sore|malam|subuh)\b/.exec(clean);
+  if (!match) return null;
+  return match[1] as 'pagi' | 'siang' | 'sore' | 'malam' | 'subuh';
+}
+
 /**
  * Maps a validated AI intent strictly to a hardcoded safe bot command string.
  * Returns null if the intent needs clarification, is disallowed in groups, or lacks required args.
@@ -315,7 +325,10 @@ export function buildSafeCommandFromIntent(
   intent: ClassifiedChatIntent,
   prefix: string,
   isGroup: boolean,
-): { commandText: string; featureLabel: string } | { clarifyText: string } | null {
+):
+  | { commandText: string; featureLabel: string }
+  | { clarifyText: string; pendingReminder?: { whenExpr: string; text: string; hour: number } }
+  | null {
   switch (intent.intent) {
     case 'chat':
       return null;
@@ -347,6 +360,7 @@ export function buildSafeCommandFromIntent(
       if (ambiguousHour !== null) {
         return {
           clarifyText: `Jam ${ambiguousHour} pagi atau jam ${ambiguousHour} malam nih?`,
+          pendingReminder: { whenExpr, text, hour: ambiguousHour },
         };
       }
 
