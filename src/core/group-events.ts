@@ -1,3 +1,4 @@
+import { ChatAccessControl } from './natural-chat.js';
 import type { GroupSettingsRepository } from './repositories.js';
 import type {
   CommandLogger,
@@ -9,6 +10,7 @@ import type {
 export interface GroupEventHandlerOptions {
   gateway: MessagingGateway;
   groupSettingsRepository: GroupSettingsRepository;
+  allowedGroupIds?: readonly string[];
   logger: CommandLogger;
 }
 
@@ -35,16 +37,25 @@ export function renderWelcomeTemplate(
 export class GroupEventHandler {
   private readonly gateway: MessagingGateway;
   private readonly groupSettingsRepository: GroupSettingsRepository;
+  private readonly accessControl: ChatAccessControl | undefined;
   private readonly logger: CommandLogger;
 
   constructor(options: GroupEventHandlerOptions) {
     this.gateway = options.gateway;
     this.groupSettingsRepository = options.groupSettingsRepository;
+    this.accessControl =
+      options.allowedGroupIds !== undefined
+        ? new ChatAccessControl({ allowedGroupIds: options.allowedGroupIds })
+        : undefined;
     this.logger = options.logger;
   }
 
   async handleParticipantsUpdate(event: GroupParticipantsEvent): Promise<void> {
     if (!event.participants.length) {
+      return;
+    }
+    if (this.accessControl && !this.accessControl.isGroupAllowed(event.chatId)) {
+      this.logger.debug({ chatId: event.chatId }, 'Ignoring group participant event outside allowlist');
       return;
     }
 
@@ -102,6 +113,10 @@ export class GroupEventHandler {
   }
 
   async handleGroupUpdate(event: GroupUpdateEvent): Promise<void> {
+    if (this.accessControl && !this.accessControl.isGroupAllowed(event.chatId)) {
+      this.logger.debug({ chatId: event.chatId }, 'Ignoring group update event outside allowlist');
+      return;
+    }
     let settings;
     try {
       settings = await this.groupSettingsRepository.getByChatId(event.chatId);

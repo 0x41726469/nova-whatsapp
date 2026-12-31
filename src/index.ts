@@ -384,6 +384,7 @@ async function main(): Promise<void> {
   const groupEventHandler = new GroupEventHandler({
     gateway,
     groupSettingsRepository: repositories.groupSettings,
+    allowedGroupIds: env.ALLOWED_GROUP_IDS,
     logger: logger.child({ module: 'group-events' }),
   });
   gateway.onGroupParticipantsUpdate((event) => groupEventHandler.handleParticipantsUpdate(event));

@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { AIRequest, AIResponse, AIRouter } from '../src/core/ai.js';
 import { AIQuotaTracker } from '../src/core/ai-session.js';
+import type { AutomationEngine } from '../src/core/automation-engine.js';
 import { CommandRegistry } from '../src/core/command-registry.js';
+import { GroupEventHandler } from '../src/core/group-events.js';
+import { createInMemoryRepositories } from '../src/core/memory-repositories.js';
 import { MessageHandler } from '../src/core/message-handler.js';
 import {
   buildSafeCommandFromIntent,
@@ -601,5 +604,132 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
       }),
     );
     assert.equal(sent.length, 2);
+  });
+
+  it('blocks automation, group events, and passive XP outside allowlist', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const repos = createInMemoryRepositories();
+    const allowedGroup = '120363012345678901@g.us';
+    const unlistedGroup = '120363777777777777@g.us';
+
+    await repos.groupSettings.upsertSettings(unlistedGroup, {
+      welcomeEnabled: true,
+      eventsEnabled: true,
+    });
+    await repos.groupSettings.upsertSettings(allowedGroup, {
+      welcomeEnabled: true,
+      eventsEnabled: true,
+    });
+
+    const groupEvents = new GroupEventHandler({
+      gateway: makeMockGateway(sent),
+      groupSettingsRepository: repos.groupSettings,
+      allowedGroupIds: [allowedGroup],
+      logger: createLogger('silent', false),
+    });
+
+    await groupEvents.handleParticipantsUpdate({
+      chatId: unlistedGroup,
+      action: 'add',
+      participants: ['628222222222@s.whatsapp.net'],
+    });
+    await groupEvents.handleGroupUpdate({
+      chatId: unlistedGroup,
+      subject: 'New Name',
+    });
+    assert.equal(sent.length, 0);
+
+    await groupEvents.handleParticipantsUpdate({
+      chatId: allowedGroup,
+      action: 'add',
+      participants: ['628222222222@s.whatsapp.net'],
+    });
+    assert.equal(sent.length, 1);
+
+    let automationCalls = 0;
+    const mockAutomation = {
+      processNonCommand: async () => {
+        automationCalls++;
+      },
+    } as unknown as AutomationEngine;
+
+    const registry = new CommandRegistry();
+    registry.register(
+      {
+        name: 'ping',
+        description: 'ping',
+        permission: 'public',
+        execute: async (ctx) => {
+          await ctx.reply('pong');
+        },
+      },
+      'core',
+    );
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedGroupIds: [allowedGroup],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      userRepository: repos.users,
+      progressionRepository: repos.progression,
+      inventoryRepository: repos.inventory,
+      achievementRepository: repos.achievements,
+      rpgRepository: repos.rpg,
+      automationEngine: mockAutomation,
+      logger: createLogger('silent', false),
+    });
+
+    // Unlisted group non-command & !ping -> zero automation calls, zero XP
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        isGroup: true,
+        text: 'halo automation',
+      }),
+    );
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        isGroup: true,
+        text: '!ping',
+      }),
+    );
+    assert.equal(automationCalls, 0);
+    assert.equal((await repos.progression.getLeaderboard(10)).length, 0);
+
+    // Owner !groupid in unlisted group -> also grants zero XP
+    await handler.handle(
+      makeMsg({
+        chatId: unlistedGroup,
+        senderId: '628111111111@s.whatsapp.net',
+        senderPhoneNumber: '628111111111',
+        isGroup: true,
+        text: '!groupid',
+      }),
+    );
+    assert.equal((await repos.progression.getLeaderboard(10)).length, 0);
+
+    // Allowed group non-command -> reaches automationEngine
+    await handler.handle(
+      makeMsg({
+        chatId: allowedGroup,
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        isGroup: true,
+        text: 'halo automation',
+      }),
+    );
+    assert.equal(automationCalls, 1);
   });
 });
