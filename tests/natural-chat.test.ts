@@ -357,4 +357,111 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     await handler.handle(makeMsg({ ...dmUser, text: '!ping' }));
     assert.equal(sent[2]!.text, 'pong');
   });
+
+  it('isolates captured command output per message when two chats run in parallel', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    const registry = new CommandRegistry();
+
+    let releaseChatA!: () => void;
+    const chatAGate = new Promise<void>((resolve) => {
+      releaseChatA = resolve;
+    });
+    let chatAStarted!: () => void;
+    const chatAStartedPromise = new Promise<void>((resolve) => {
+      chatAStarted = resolve;
+    });
+
+    registry.register(
+      {
+        name: 'weather',
+        description: 'weather',
+        permission: 'public',
+        execute: async (ctx) => {
+          const city = ctx.command.rawArgs.trim();
+          if (city === 'CityA') {
+            chatAStarted();
+            await chatAGate;
+          }
+          await ctx.reply(`Cuaca ${city}: 30C`);
+        },
+      },
+      'utility',
+    );
+
+    const aiRouter = makeMockAiRouter(async (req) => {
+      const content = req.messages.map((m) => m.content).join('\n');
+      if (content.includes('Balasan asli fitur:')) {
+        if (content.includes('CityA')) {
+          return { text: 'CityA cerah 30C (khusus A)', provider: 'groq', model: 'mock', latencyMs: 1 };
+        }
+        return { text: 'CityB cerah 30C (khusus B)', provider: 'groq', model: 'mock', latencyMs: 1 };
+      }
+      if (content.includes('cuaca CityA')) {
+        return {
+          text: JSON.stringify({ intent: 'weather', city: 'CityA' }),
+          provider: 'groq',
+          model: 'mock',
+          latencyMs: 1,
+        };
+      }
+      return {
+        text: JSON.stringify({ intent: 'weather', city: 'CityB' }),
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 1,
+      };
+    });
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedGroupIds: ['120363000000000001@g.us', '120363000000000002@g.us'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry,
+      aiRouter,
+      logger: createLogger('silent', false),
+    });
+
+    const pA = handler.handle(
+      makeMsg({
+        id: 'par-a',
+        chatId: '120363000000000001@g.us',
+        senderId: '628111111111@s.whatsapp.net',
+        isGroup: true,
+        isBotMentioned: true,
+        text: 'cuaca CityA',
+      }),
+    );
+    await chatAStartedPromise;
+
+    const pB = handler.handle(
+      makeMsg({
+        id: 'par-b',
+        chatId: '120363000000000002@g.us',
+        senderId: '628222222222@s.whatsapp.net',
+        senderPhoneNumber: '628222222222',
+        isGroup: true,
+        isBotMentioned: true,
+        text: 'cuaca CityB',
+      }),
+    );
+
+    await pB;
+    releaseChatA();
+    await pA;
+
+    assert.equal(sent.length, 2);
+    const replyA = sent.find((m) => m.chatId === '120363000000000001@g.us');
+    const replyB = sent.find((m) => m.chatId === '120363000000000002@g.us');
+    assert.ok(replyA && replyB);
+    assert.match(replyA.text, /CityA/);
+    assert.doesNotMatch(replyA.text, /CityB/);
+    assert.match(replyB.text, /CityB/);
+    assert.doesNotMatch(replyB.text, /CityA/);
+  });
 });
