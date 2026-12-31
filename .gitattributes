@@ -1,0 +1,5 @@
+# Default text handling
+* text=auto
+
+# Shell scripts must always use LF so Termux/Linux/Termux:Boot execute cleanly
+*.sh text eol=lf
