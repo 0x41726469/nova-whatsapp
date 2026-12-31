@@ -406,6 +406,10 @@ export class MessageHandler {
 
     const senderKey = message.senderId;
     if (this.inFlightChatUsers.has(senderKey)) {
+      await this.safeReply(
+        message,
+        'Sabar bentar ya, pesan lu yang sebelumnya masih gua proses.',
+      );
       return;
     }
 

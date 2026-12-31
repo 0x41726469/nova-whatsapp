@@ -799,4 +799,58 @@ describe('Natural Chat Mode — MessageHandler Integration', () => {
     );
     assert.equal(automationCalls, 1);
   });
+
+  it('replies briefly instead of silently dropping a concurrent chat message from the same sender', async () => {
+    const sent: Array<{ chatId: string; text: string }> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+
+    const aiRouter = makeMockAiRouter(async () => {
+      firstStarted();
+      await firstGate;
+      return {
+        text: JSON.stringify({ intent: 'chat', reply: 'Selesai nih!' }),
+        provider: 'groq',
+        model: 'mock',
+        latencyMs: 1,
+      };
+    });
+
+    const handler = new MessageHandler({
+      prefix: '!',
+      botName: 'NOVA',
+      startedAt: new Date(),
+      allowSelfMessages: false,
+      dedupCacheSize: 50,
+      allowedDmNumbers: ['628222222222'],
+      chatModeEnabled: true,
+      gateway: makeMockGateway(sent),
+      ownerAuth: new OwnerAuthService({ ownerNumbers: ['628111111111'], ownerLids: [] }),
+      registry: new CommandRegistry(),
+      aiRouter,
+      logger: createLogger('silent', false),
+    });
+
+    const sender = {
+      chatId: '628222222222@s.whatsapp.net',
+      senderId: '628222222222@s.whatsapp.net',
+      senderPhoneNumber: '628222222222',
+    };
+
+    const p1 = handler.handle(makeMsg({ ...sender, id: 'c1', text: 'pesan pertama' }));
+    await firstStartedPromise;
+    await handler.handle(makeMsg({ ...sender, id: 'c2', text: 'pesan kedua' }));
+    releaseFirst();
+    await p1;
+
+    assert.equal(sent.length, 2);
+    assert.ok(sent.some((m) => /masih gua proses/i.test(m.text)));
+    assert.ok(sent.some((m) => /Selesai nih!/i.test(m.text)));
+  });
 });
